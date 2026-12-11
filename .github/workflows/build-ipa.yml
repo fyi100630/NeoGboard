@@ -1,0 +1,74 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build NeoGboard Unsigned IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release app + Keyboard Extension
+        run: |
+          xcodebuild \
+            -project NeoGboard.xcodeproj \
+            -scheme NeoGboard \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            BUILD_DIR="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            clean build
+
+      - name: Verify embedded Keyboard Extension & package IPA
+        run: |
+          APP_PATH="build/Release-iphoneos/NeoGboard.app"
+          EXT_PATH="$APP_PATH/PlugIns/NeoGboardKeyboard.appex"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: NeoGboard.app not found!"
+            exit 1
+          fi
+
+          if [ ! -d "$EXT_PATH" ]; then
+            echo "ERROR: NeoGboardKeyboard.appex was not embedded in PlugIns!"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+
+          if [ ! -f "$EXT_PATH/zhuyin_chars.tsv" ] || [ ! -f "$EXT_PATH/zhuyin_phrases.tsv" ]; then
+            echo "ERROR: Zhuyin dictionary resources missing in appex!"
+            ls -la "$EXT_PATH"
+            exit 1
+          fi
+
+          echo "Verified embedded extension & Zhuyin dictionaries: $EXT_PATH"
+          rm -rf Payload NeoGboard-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          rm -rf Payload/NeoGboard.app/_CodeSignature
+          rm -rf Payload/NeoGboard.app/PlugIns/NeoGboardKeyboard.appex/_CodeSignature
+          zip -r -9 NeoGboard-unsigned.ipa Payload
+          ls -lh NeoGboard-unsigned.ipa
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeoGboard-unsigned-ipa
+          path: NeoGboard-unsigned.ipa
+          retention-days: 30
