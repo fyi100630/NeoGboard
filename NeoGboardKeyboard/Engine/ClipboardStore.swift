@@ -28,7 +28,8 @@ final class ClipboardStore {
     func captureSystemClipboardIfNeeded(hasFullAccess: Bool) -> Bool {
         guard hasFullAccess else { return false }
         guard let str = UIPasteboard.general.string?.trimmingCharacters(in: .newlines),
-              !str.isEmpty else { return false }
+              !str.isEmpty,
+              !str.hasPrefix("NEOGBOARD_BG:") else { return false }
         return add(text: str)
     }
 

@@ -20,12 +20,15 @@ final class TopToolbarView: UIView {
     private let toggleToolbarButton = UIButton(type: .system)
     private let dividerLine = UIView()
 
-    // Zhuyin scrollable candidate strip + phonetic preview + expand button
+    // Android Gboard 2-tier Zhuyin strip:
+    // Top thin strip (18pt): live phonetic composing text (doesn't block candidate #1!)
+    // Bottom main row (40pt): Candidate #1 starts at FAR LEFT (x = 4) -> scrollable -> Expand chevron on right!
     private let zhuyinContainer = UIView()
-    private let phoneticBadge = UILabel()
+    private let phoneticTopStrip = UILabel()
     private let zhuyinScrollView = UIScrollView()
     private let zhuyinStackView = UIStackView()
     private let expandDrawerButton = UIButton(type: .system)
+    private var phoneticHeightConstraint: NSLayoutConstraint?
 
     private let emojiButton = UIButton(type: .system)
     private let clipboardButton = UIButton(type: .system)
@@ -38,9 +41,15 @@ final class TopToolbarView: UIView {
     private var currentSuggestions: [String] = []
     private var primaryHighlightIndex: Int?
     private var currentZhuyinCandidates: [String] = []
+    private var currentPhoneticText: String = ""
     private var quickPasteText: String?
     private var theme: KeyboardTheme = .lightBase
     private var isDrawerExpanded = false
+
+    /// Tells KeyboardViewController whether the extra 18pt phonetic strip is currently shown.
+    var isShowingPhoneticRow: Bool {
+        !zhuyinContainer.isHidden && !currentPhoneticText.isEmpty
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -81,8 +90,9 @@ final class TopToolbarView: UIView {
         quickPasteButton.isHidden = true
         addSubview(quickPasteButton)
 
+        // Placed on the RIGHT side for English suggestions / QuickPaste so top-left is NEVER obstructed!
         toggleToolbarButton.translatesAutoresizingMaskIntoConstraints = false
-        toggleToolbarButton.setImage(UIImage(systemName: "chevron.right", withConfiguration: iconConfig), for: .normal)
+        toggleToolbarButton.setImage(UIImage(systemName: "slider.horizontal.3", withConfiguration: iconConfig), for: .normal)
         toggleToolbarButton.addTarget(self, action: #selector(didTapToggleMode), for: .touchUpInside)
         toggleToolbarButton.isHidden = true
         addSubview(toggleToolbarButton)
@@ -106,24 +116,23 @@ final class TopToolbarView: UIView {
             suggestionButtons.append(btn)
         }
 
-        // Zhuyin candidate strip
+        // 2-tier Android Gboard Zhuyin strip (Candidate #1 at FAR LEFT!)
         zhuyinContainer.translatesAutoresizingMaskIntoConstraints = false
         zhuyinContainer.isHidden = true
         addSubview(zhuyinContainer)
 
-        phoneticBadge.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        phoneticBadge.textAlignment = .center
-        phoneticBadge.layer.cornerRadius = 6
-        phoneticBadge.layer.masksToBounds = true
-        phoneticBadge.translatesAutoresizingMaskIntoConstraints = false
-        zhuyinContainer.addSubview(phoneticBadge)
+        phoneticTopStrip.font = .systemFont(ofSize: 11.5, weight: .medium)
+        phoneticTopStrip.textAlignment = .left
+        phoneticTopStrip.lineBreakMode = .byTruncatingHead
+        phoneticTopStrip.translatesAutoresizingMaskIntoConstraints = false
+        zhuyinContainer.addSubview(phoneticTopStrip)
 
         zhuyinScrollView.showsHorizontalScrollIndicator = false
         zhuyinScrollView.translatesAutoresizingMaskIntoConstraints = false
         zhuyinContainer.addSubview(zhuyinScrollView)
 
         zhuyinStackView.axis = .horizontal
-        zhuyinStackView.spacing = 4
+        zhuyinStackView.spacing = 6
         zhuyinStackView.alignment = .center
         zhuyinStackView.translatesAutoresizingMaskIntoConstraints = false
         zhuyinScrollView.addSubview(zhuyinStackView)
@@ -132,6 +141,9 @@ final class TopToolbarView: UIView {
         expandDrawerButton.setImage(UIImage(systemName: "chevron.down", withConfiguration: iconConfig), for: .normal)
         expandDrawerButton.addTarget(self, action: #selector(didTapExpandDrawer), for: .touchUpInside)
         zhuyinContainer.addSubview(expandDrawerButton)
+
+        let pHeight = phoneticTopStrip.heightAnchor.constraint(equalToConstant: 0)
+        phoneticHeightConstraint = pHeight
 
         NSLayoutConstraint.activate([
             dividerLine.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -144,40 +156,41 @@ final class TopToolbarView: UIView {
             actionsContainer.topAnchor.constraint(equalTo: topAnchor, constant: 2),
             actionsContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
 
-            toggleToolbarButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            toggleToolbarButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             toggleToolbarButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            toggleToolbarButton.widthAnchor.constraint(equalToConstant: 32),
-            toggleToolbarButton.heightAnchor.constraint(equalToConstant: 32),
+            toggleToolbarButton.widthAnchor.constraint(equalToConstant: 34),
+            toggleToolbarButton.heightAnchor.constraint(equalToConstant: 34),
 
-            suggestionsContainer.leadingAnchor.constraint(equalTo: toggleToolbarButton.trailingAnchor, constant: 2),
-            suggestionsContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            suggestionsContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            suggestionsContainer.trailingAnchor.constraint(equalTo: toggleToolbarButton.leadingAnchor, constant: -2),
             suggestionsContainer.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             suggestionsContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
 
-            quickPasteButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+            quickPasteButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            quickPasteButton.trailingAnchor.constraint(lessThanOrEqualTo: toggleToolbarButton.leadingAnchor, constant: -6),
             quickPasteButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            quickPasteButton.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.72),
             quickPasteButton.heightAnchor.constraint(equalToConstant: 28),
 
-            zhuyinContainer.leadingAnchor.constraint(equalTo: toggleToolbarButton.trailingAnchor, constant: 2),
-            zhuyinContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+            zhuyinContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            zhuyinContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             zhuyinContainer.topAnchor.constraint(equalTo: topAnchor),
             zhuyinContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            phoneticBadge.leadingAnchor.constraint(equalTo: zhuyinContainer.leadingAnchor, constant: 2),
-            phoneticBadge.centerYAnchor.constraint(equalTo: zhuyinContainer.centerYAnchor),
-            phoneticBadge.heightAnchor.constraint(equalToConstant: 24),
-            phoneticBadge.widthAnchor.constraint(lessThanOrEqualToConstant: 112),
+            phoneticTopStrip.topAnchor.constraint(equalTo: zhuyinContainer.topAnchor, constant: 1),
+            phoneticTopStrip.leadingAnchor.constraint(equalTo: zhuyinContainer.leadingAnchor, constant: 10),
+            phoneticTopStrip.trailingAnchor.constraint(equalTo: zhuyinContainer.trailingAnchor, constant: -10),
+            pHeight,
 
             expandDrawerButton.trailingAnchor.constraint(equalTo: zhuyinContainer.trailingAnchor, constant: -2),
-            expandDrawerButton.centerYAnchor.constraint(equalTo: zhuyinContainer.centerYAnchor),
-            expandDrawerButton.widthAnchor.constraint(equalToConstant: 34),
-            expandDrawerButton.heightAnchor.constraint(equalToConstant: 34),
+            expandDrawerButton.topAnchor.constraint(equalTo: phoneticTopStrip.bottomAnchor),
+            expandDrawerButton.bottomAnchor.constraint(equalTo: zhuyinContainer.bottomAnchor),
+            expandDrawerButton.widthAnchor.constraint(equalToConstant: 36),
 
-            zhuyinScrollView.leadingAnchor.constraint(equalTo: phoneticBadge.trailingAnchor, constant: 4),
+            // Candidate #1 starts right at the FAR LEFT edge (x = 4) — zero obstruction!
+            zhuyinScrollView.leadingAnchor.constraint(equalTo: zhuyinContainer.leadingAnchor, constant: 4),
             zhuyinScrollView.trailingAnchor.constraint(equalTo: expandDrawerButton.leadingAnchor, constant: -2),
-            zhuyinScrollView.topAnchor.constraint(equalTo: zhuyinContainer.topAnchor, constant: 3),
-            zhuyinScrollView.bottomAnchor.constraint(equalTo: zhuyinContainer.bottomAnchor, constant: -3),
+            zhuyinScrollView.topAnchor.constraint(equalTo: phoneticTopStrip.bottomAnchor, constant: 2),
+            zhuyinScrollView.bottomAnchor.constraint(equalTo: zhuyinContainer.bottomAnchor, constant: -2),
 
             zhuyinStackView.topAnchor.constraint(equalTo: zhuyinScrollView.topAnchor),
             zhuyinStackView.bottomAnchor.constraint(equalTo: zhuyinScrollView.bottomAnchor),
@@ -201,8 +214,7 @@ final class TopToolbarView: UIView {
             $0.tintColor = theme.secondaryText
         }
 
-        phoneticBadge.backgroundColor = theme.accentBackground.withAlphaComponent(0.18)
-        phoneticBadge.textColor = theme.accentBackground
+        phoneticTopStrip.textColor = theme.accentBackground
 
         quickPasteButton.backgroundColor = theme.keyBackground.withAlphaComponent(0.90)
         quickPasteButton.setTitleColor(theme.keyText, for: .normal)
@@ -225,6 +237,8 @@ final class TopToolbarView: UIView {
         currentSuggestions = suggestions
         primaryHighlightIndex = primaryIndex
         currentZhuyinCandidates = []
+        currentPhoneticText = ""
+        phoneticHeightConstraint?.constant = 0
         zhuyinContainer.isHidden = true
 
         if suggestions.isEmpty {
@@ -251,6 +265,7 @@ final class TopToolbarView: UIView {
 
     func updateZhuyinCandidates(_ candidates: [String], phoneticText: String, drawerExpanded: Bool) {
         currentZhuyinCandidates = candidates
+        currentPhoneticText = phoneticText
         currentSuggestions = []
         isDrawerExpanded = drawerExpanded
 
@@ -261,6 +276,7 @@ final class TopToolbarView: UIView {
         )
 
         if candidates.isEmpty && phoneticText.isEmpty {
+            phoneticHeightConstraint?.constant = 0
             zhuyinContainer.isHidden = true
             showActionsMode()
             return
@@ -270,15 +286,17 @@ final class TopToolbarView: UIView {
         quickPasteButton.isHidden = true
         actionsContainer.isHidden = true
         suggestionsContainer.isHidden = true
-        toggleToolbarButton.isHidden = false
+        toggleToolbarButton.isHidden = true
         zhuyinContainer.isHidden = false
 
         if phoneticText.isEmpty {
-            phoneticBadge.text = ""
-            phoneticBadge.isHidden = true
+            phoneticTopStrip.text = ""
+            phoneticTopStrip.isHidden = true
+            phoneticHeightConstraint?.constant = 0
         } else {
-            phoneticBadge.text = " \(phoneticText) "
-            phoneticBadge.isHidden = false
+            phoneticTopStrip.text = phoneticText
+            phoneticTopStrip.isHidden = false
+            phoneticHeightConstraint?.constant = 18
         }
 
         zhuyinStackView.arrangedSubviews.forEach {
@@ -286,11 +304,11 @@ final class TopToolbarView: UIView {
             $0.removeFromSuperview()
         }
 
-        for (i, text) in candidates.prefix(24).enumerated() {
+        for (i, text) in candidates.prefix(28).enumerated() {
             let btn = UIButton(type: .system)
             btn.tag = i
             btn.setTitle(text, for: .normal)
-            btn.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
             btn.layer.cornerRadius = 8
             btn.addTarget(self, action: #selector(didTapZhuyinCandidate(_:)), for: .touchUpInside)
             zhuyinStackView.addArrangedSubview(btn)
@@ -303,13 +321,13 @@ final class TopToolbarView: UIView {
     private func refreshZhuyinButtonsStyle() {
         for (i, sub) in zhuyinStackView.arrangedSubviews.enumerated() {
             guard let btn = sub as? UIButton else { continue }
-            let isFirst = (i == 0 && !phoneticBadge.isHidden)
+            let isFirst = (i == 0 && !currentPhoneticText.isEmpty)
             btn.titleLabel?.font = isFirst
-                ? .systemFont(ofSize: 16.5, weight: .bold)
-                : .systemFont(ofSize: 16, weight: .regular)
+                ? .systemFont(ofSize: 17, weight: .bold)
+                : .systemFont(ofSize: 16.5, weight: .regular)
             btn.setTitleColor(isFirst ? theme.keyText : theme.secondaryText, for: .normal)
             btn.backgroundColor = isFirst
-                ? theme.keyBackground.withAlphaComponent(theme.usesPhotoBackground ? 0.38 : 0.85)
+                ? theme.keyBackground.withAlphaComponent(theme.usesPhotoBackground ? 0.40 : 0.88)
                 : .clear
         }
     }

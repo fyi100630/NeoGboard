@@ -94,6 +94,29 @@ final class SettingsPanelView: UIView {
 
         let cfg = KeyboardSettings.shared.data
 
+        // 0. Language Manager (Add / Remove Languages right inside NeoGboard!)
+        stackView.addArrangedSubview(makeSectionHeader("語言管理（新增／停用語言，左下角按鍵切換）"))
+        for lang in InputLanguage.allCases {
+            let enabled = cfg.enabledLanguages.contains(lang)
+            stackView.addArrangedSubview(makeToggleRow(title: lang.displayName, isOn: enabled) { val in
+                var d = KeyboardSettings.shared.data
+                if val {
+                    if !d.enabledLanguages.contains(lang) {
+                        d.enabledLanguages.append(lang)
+                    }
+                } else {
+                    if d.enabledLanguages.count <= 1 {
+                        return
+                    }
+                    d.enabledLanguages.removeAll { $0 == lang }
+                    if d.inputLanguage == lang, let first = d.enabledLanguages.first {
+                        d.inputLanguage = first
+                    }
+                }
+                KeyboardSettings.shared.data = d
+            })
+        }
+
         // 1. Theme Presets (Horizontal Scrollable Pills)
         stackView.addArrangedSubview(makeSectionHeader("外觀主題（含滿版漸層 & 自訂圖片）"))
         stackView.addArrangedSubview(makeThemeCarousel(selected: cfg.theme))
@@ -137,8 +160,8 @@ final class SettingsPanelView: UIView {
         })
 
         // 5. Android Auto-Correct & Typing Logic
-        stackView.addArrangedSubview(makeSectionHeader("Android 風格自動選字與輸入邏輯"))
-        stackView.addArrangedSubview(makeToggleRow(title: "自動修正（空白鍵自動選字／退格還原）", isOn: cfg.autoCorrectEnabled) { val in
+        stackView.addArrangedSubview(makeSectionHeader("Android 風格中英文打錯修正與輸入邏輯"))
+        stackView.addArrangedSubview(makeToggleRow(title: "中英文打錯自動修正（注音鄰鍵/模糊音/聲調）", isOn: cfg.autoCorrectEnabled) { val in
             var d = KeyboardSettings.shared.data
             d.autoCorrectEnabled = val
             KeyboardSettings.shared.data = d
@@ -283,6 +306,16 @@ final class SettingsPanelView: UIView {
 
         btnRow.addArrangedSubview(applyPhotoBtn)
         btnRow.addArrangedSubview(clearPhotoBtn)
+        // Keep status message visible if recently triggered
+        if let photo = KeyboardSettings.shared.loadCustomBackgroundImage() {
+            let preview = UIImageView(image: photo)
+            preview.contentMode = .scaleAspectFill
+            preview.clipsToBounds = true
+            preview.layer.cornerRadius = 8
+            preview.heightAnchor.constraint(equalToConstant: 64).isActive = true
+            box.addArrangedSubview(preview)
+        }
+
         box.addArrangedSubview(btnRow)
 
         box.addArrangedSubview(makeSliderRow(
@@ -458,14 +491,11 @@ final class SettingsPanelView: UIView {
             showStatus("請先在 iOS 設定 > 鍵盤 > NeoGboard 開啟「允許完整取用」")
             return
         }
-        if let image = UIPasteboard.general.image {
-            if KeyboardSettings.shared.saveCustomBackgroundImage(image) {
-                showStatus("已套用滿版自訂背景圖！")
-            } else {
-                showStatus("儲存背景圖失敗")
-            }
-        } else {
-            showStatus("剪貼簿裡目前沒有圖片（可在相簿或主 App 先複製照片）")
+        switch KeyboardSettings.shared.importBackgroundFromPasteboard() {
+        case .success:
+            showStatus("已成功套用滿版自訂背景圖！（點右上「完成」即可看到完整效果）")
+        case .failure(let err):
+            showStatus(err.localizedDescription)
         }
     }
 

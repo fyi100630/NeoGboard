@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct ZhuyinCandidate: Equatable {
@@ -162,19 +163,16 @@ final class ZhuyinEngine {
             return
         }
 
-        // File is already pre-sorted by frequency descending!
         for line in content.split(separator: "\n") {
             let parts = line.split(separator: "\t")
             guard parts.count >= 3, let freq = Int(parts[2]) else { continue }
             let key = String(parts[0])
             let text = String(parts[1])
 
-            // 1. Exact tone index
             if (exactPhrases[key]?.count ?? 0) < 8 {
                 exactPhrases[key, default: []].append((text, freq))
             }
 
-            // 2. Toneless index (for fast toneless continuous typing!)
             let sylParts = key.split(separator: " ")
             let tonelessKey = sylParts.map { stripTone(String($0)) }.joined(separator: " ")
             if (tonelessPhrases[tonelessKey]?.count ?? 0) < 6 {
@@ -183,7 +181,6 @@ final class ZhuyinEngine {
                 }
             }
 
-            // 3. Initials shorthand index (e.g. ㄋㄏ -> 你好, ㄊㄨ -> 台灣, ㄅㄎㄑ -> 不客氣)
             if freq >= 350 || sylParts.count <= 3 {
                 var iniKey = ""
                 for s in sylParts {
@@ -226,7 +223,6 @@ final class ZhuyinEngine {
 
         if Self.initialsSet.contains(ch) {
             if !activeSyllable.isEmpty {
-                // Auto-advance to next syllable (supports toneless & initials shorthand!)
                 committedSyllables.append(activeSyllable)
                 activeSyllable = ZhuyinSyllable()
             }
@@ -257,13 +253,9 @@ final class ZhuyinEngine {
         ensureLoaded()
         guard isComposing else { return .insertSpace }
 
-        // If user is typing an open syllable that forms a valid 1st-tone syllable (and no multi-syllable initials shorthand)
         if !activeSyllable.isEmpty && !activeSyllable.hasExplicitTone {
             let candidateKey = activeSyllable.tonelessString
             let validFirstTone = (charTable[candidateKey] != nil)
-            // If only 1 syllable so far and valid 1st tone -> mark 1st tone so user can pick or keep typing
-            // If multi-syllable and activeSyllable is a complete valid 1st tone (e.g. ㄊㄞˊ ㄨㄢ + space) -> mark 1st tone
-            // If activeSyllable is an invalid 1st-tone stub (e.g. ㄋㄏ initials shorthand) -> directly commit top phrase!
             if validFirstTone && !activeSyllable.isInitialOnly {
                 activeSyllable.tone = " "
                 committedSyllables.append(activeSyllable)
@@ -278,7 +270,6 @@ final class ZhuyinEngine {
         return .commitTopCandidate(commitText)
     }
 
-    /// Returns true if backspace consumed a composing symbol, false if caller should delete committed text.
     func handleBackspace() -> Bool {
         guard isComposing else { return false }
 
@@ -298,7 +289,6 @@ final class ZhuyinEngine {
         return true
     }
 
-    /// Commit a chosen candidate and keep any remaining unconsumed syllables in the composing buffer!
     func selectCandidate(_ candidate: ZhuyinCandidate, previousText: String?) -> String {
         let all = allSyllables
         let remainingCount = max(0, all.count - candidate.consumedSyllables)
@@ -319,12 +309,141 @@ final class ZhuyinEngine {
         return candidate.text
     }
 
-    // MARK: - Viterbi DP Auto-Selection & Candidate Generation
+    // MARK: - Android Gboard Chinese Typo Correction Tables (41-Key Spatial + Taiwan Fuzzy Phonetics)
 
-    func currentCandidates(limit: Int = 36) -> [ZhuyinCandidate] {
+    private static let zhuyin41Coords: [Character: CGPoint] = {
+        let rows: [[Character]] = [
+            ["ㄅ", "ㄉ", "ˇ", "ˋ", "ㄓ", "ˊ", "˙", "ㄚ", "ㄞ", "ㄢ", "ㄦ"],
+            ["ㄆ", "ㄊ", "ㄍ", "ㄐ", "ㄔ", "ㄗ", "ㄧ", "ㄛ", "ㄟ", "ㄣ"],
+            ["ㄇ", "ㄋ", "ㄎ", "ㄑ", "ㄕ", "ㄘ", "ㄨ", "ㄜ", "ㄠ", "ㄤ"],
+            ["ㄈ", "ㄌ", "ㄏ", "ㄒ", "ㄖ", "ㄙ", "ㄩ", "ㄝ", "ㄡ", "ㄥ"]
+        ]
+        var map: [Character: CGPoint] = [:]
+        for (r, row) in rows.enumerated() {
+            for (c, ch) in row.enumerated() {
+                map[ch] = CGPoint(x: CGFloat(c), y: CGFloat(r))
+            }
+        }
+        return map
+    }()
+
+    /// Precomputed physically adjacent same-category keys on the 41-key layout (distance <= 1.42)
+    private static let spatialNeighbors: [Character: [Character]] = {
+        var result: [Character: [Character]] = [:]
+        let groups: [Set<Character>] = [initialsSet, medialsSet, finalsSet]
+        for group in groups {
+            for a in group {
+                guard let pa = zhuyin41Coords[a] else { continue }
+                var close: [(Character, CGFloat)] = []
+                for b in group where b != a {
+                    guard let pb = zhuyin41Coords[b] else { continue }
+                    let d = hypot(pa.x - pb.x, pa.y - pb.y)
+                    if d <= 1.45 {
+                        close.append((b, d))
+                    }
+                }
+                close.sort { $0.1 < $1.1 }
+                result[a] = close.map { $0.0 }
+            }
+        }
+        return result
+    }()
+
+    /// Classic Taiwanese fuzzy phonetic confusion pairs (Android Gboard fuzzy Zhuyin)
+    private static let fuzzyMap: [Character: [Character]] = [
+        "ㄓ": ["ㄗ"], "ㄗ": ["ㄓ"],
+        "ㄔ": ["ㄘ"], "ㄘ": ["ㄔ"],
+        "ㄕ": ["ㄙ"], "ㄙ": ["ㄕ"],
+        "ㄋ": ["ㄌ"], "ㄌ": ["ㄋ"],
+        "ㄈ": ["ㄏ"], "ㄏ": ["ㄈ"],
+        "ㄢ": ["ㄤ", "ㄣ"], "ㄤ": ["ㄢ", "ㄥ"],
+        "ㄣ": ["ㄥ", "ㄢ"], "ㄥ": ["ㄣ", "ㄤ"],
+        "ㄛ": ["ㄜ"], "ㄜ": ["ㄛ"],
+        "ㄝ": ["ㄟ"], "ㄟ": ["ㄝ"]
+    ]
+
+    /// Generates repaired toneless syllable variants (fuzzy phonetics + invalid-combo fix + 41-key neighbor repair)
+    /// Returns `(tonelessVariant, penalty)` sorted by smallest penalty first.
+    private func typoVariants(for syl: ZhuyinSyllable) -> [(String, Double)] {
+        let base = syl.tonelessString
+        guard !base.isEmpty else { return [] }
+
+        var out: [(String, Double)] = []
+        var seen: Set<String> = [base]
+
+        func consider(_ ini: Character?, _ med: Character?, _ fin: Character?, penalty: Double) {
+            var s = ""
+            if let i = ini { s.append(i) }
+            if let m = med { s.append(m) }
+            if let f = fin { s.append(f) }
+            guard !s.isEmpty, tonelessCharTable[s] != nil, seen.insert(s).inserted else { return }
+            out.append((s, penalty))
+        }
+
+        // 1. Invalid combination instant repair (e.g., ㄐㄨ -> ㄐㄩ, ㄑㄨ -> ㄑㄩ, ㄒㄨ -> ㄒㄩ, ㄓㄧ -> ㄓ)
+        if let ini = syl.initial {
+            if "ㄐㄑㄒ".contains(ini) && syl.medial == "ㄨ" {
+                consider(ini, "ㄩ", syl.final, penalty: 1.0)
+            }
+            if "ㄅㄆㄇㄈㄉㄊㄍㄎㄏ".contains(ini) && syl.medial == "ㄩ" {
+                consider(ini, "ㄧ", syl.final, penalty: 1.2)
+                consider(ini, "ㄨ", syl.final, penalty: 1.4)
+            }
+            if "ㄓㄔㄕㄖㄗㄘㄙ".contains(ini) && syl.medial == "ㄧ" {
+                consider(ini, nil, syl.final, penalty: 1.2)
+                consider(ini, "ㄨ", syl.final, penalty: 1.6)
+            }
+        }
+
+        // 2. Taiwan Fuzzy Phonetics (ㄣ↔ㄥ, ㄢ↔ㄤ, ㄓ↔ㄗ, ㄔ↔ㄘ, ㄕ↔ㄙ, ㄋ↔ㄌ, ㄈ↔ㄏ, ㄛ↔ㄜ)
+        if let fin = syl.final, let fuzzFins = Self.fuzzyMap[fin] {
+            for ff in fuzzFins {
+                consider(syl.initial, syl.medial, ff, penalty: 1.7)
+            }
+        }
+        if let ini = syl.initial, let fuzzInis = Self.fuzzyMap[ini] {
+            for fi in fuzzInis {
+                consider(fi, syl.medial, syl.final, penalty: 1.9)
+            }
+        }
+
+        // 3. 41-Key Spatial Neighbor Key Repairs (single-key adjacent slip!)
+        if let fin = syl.final, let neighbors = Self.spatialNeighbors[fin] {
+            for nf in neighbors {
+                consider(syl.initial, syl.medial, nf, penalty: 2.3)
+            }
+        }
+        if let med = syl.medial, let neighbors = Self.spatialNeighbors[med] {
+            for nm in neighbors {
+                consider(syl.initial, nm, syl.final, penalty: 2.3)
+            }
+        }
+        if let ini = syl.initial, let neighbors = Self.spatialNeighbors[ini] {
+            for ni in neighbors {
+                consider(ni, syl.medial, syl.final, penalty: 2.6)
+            }
+        }
+
+        // 4. Dropped or extra medial/final repair if syllable itself is invalid
+        if tonelessCharTable[base] == nil {
+            if syl.medial != nil && syl.final != nil {
+                consider(syl.initial, nil, syl.final, penalty: 2.8)
+                consider(syl.initial, syl.medial, nil, penalty: 2.8)
+            }
+        }
+
+        out.sort { $0.1 < $1.1 }
+        return Array(out.prefix(8))
+    }
+
+    // MARK: - Viterbi DP Auto-Selection & Candidate Generation (with Chinese Typo Correction!)
+
+    func currentCandidates(limit: Int = 40) -> [ZhuyinCandidate] {
         ensureLoaded()
         let syls = allSyllables
         guard !syls.isEmpty else { return [] }
+
+        let autoCorrect = KeyboardSettings.shared.data.autoCorrectEnabled
 
         var results: [ZhuyinCandidate] = []
         var seen: Set<String> = []
@@ -336,35 +455,35 @@ final class ZhuyinEngine {
             }
         }
 
-        // 1. Viterbi DP Full-Sentence Auto-Selected Candidate (Android Gboard #1 slot!)
+        // 1. Viterbi DP Full-Sentence Auto-Selected Candidate (with typo correction!)
         if syls.count >= 2 {
-            let dpSentence = viterbiDecode(syls)
+            let dpSentence = viterbiDecode(syls, autoCorrect: autoCorrect)
             if !dpSentence.isEmpty {
                 appendCandidate(dpSentence, consumed: syls.count)
             }
         }
 
-        // 2. Direct full-span phrase matches (exact, toneless, initials)
+        // 2. Direct full-span phrase matches (exact + wrong-tone + fuzzy + 41-key neighbor repair)
         if syls.count >= 2 && syls.count <= 4 {
-            for (phrase, _) in lookupPhrases(for: syls) {
+            for (phrase, _) in lookupPhrases(for: syls, autoCorrect: autoCorrect) {
                 appendCandidate(phrase, consumed: syls.count)
             }
         }
 
-        // 3. Prefix multi-syllable phrases starting at syllable 0 (longest first: 4, 3, 2)
+        // 3. Prefix multi-syllable phrases starting at syllable 0 (longest first)
         if syls.count >= 2 {
             let maxPrefix = min(4, syls.count)
             for len in stride(from: maxPrefix, through: 2, by: -1) {
                 if len == syls.count { continue }
                 let span = Array(syls[0..<len])
-                for (phrase, _) in lookupPhrases(for: span).prefix(4) {
+                for (phrase, _) in lookupPhrases(for: span, autoCorrect: autoCorrect).prefix(4) {
                     appendCandidate(phrase, consumed: len)
                 }
             }
         }
 
-        // 4. Single-character candidates for the first syllable (so user can always pick any exact character!)
-        for (ch, _) in lookupChars(for: syls[0]) {
+        // 4. Single-character candidates for the first syllable (including typo-repaired fallback if invalid!)
+        for (ch, _) in lookupChars(for: syls[0], autoCorrect: autoCorrect) {
             appendCandidate(ch, consumed: 1)
             if results.count >= limit { break }
         }
@@ -372,7 +491,7 @@ final class ZhuyinEngine {
         return Array(results.prefix(limit))
     }
 
-    private func viterbiDecode(_ syls: [ZhuyinSyllable]) -> String {
+    private func viterbiDecode(_ syls: [ZhuyinSyllable], autoCorrect: Bool) -> String {
         let n = syls.count
         var bestScore = Array(repeating: -1e9, count: n + 1)
         var bestText = Array(repeating: "", count: n + 1)
@@ -385,7 +504,7 @@ final class ZhuyinEngine {
                 let span = Array(syls[start..<i])
 
                 if len == 1 {
-                    if let topChar = lookupChars(for: span[0]).first {
+                    if let topChar = lookupChars(for: span[0], autoCorrect: autoCorrect).first {
                         let candScore = bestScore[start] + topChar.1
                         if candScore > bestScore[i] {
                             bestScore[i] = candScore
@@ -400,8 +519,7 @@ final class ZhuyinEngine {
                         }
                     }
                 } else {
-                    if let topPhrase = lookupPhrases(for: span).first {
-                        // Strongly favor coherent multi-character phrases over disjoint single chars
+                    if let topPhrase = lookupPhrases(for: span, autoCorrect: autoCorrect).first {
                         let bonus = Double(len) * 7.5
                         let candScore = bestScore[start] + topPhrase.1 + bonus
                         if candScore > bestScore[i] {
@@ -416,46 +534,68 @@ final class ZhuyinEngine {
         return bestText[n]
     }
 
-    private func lookupPhrases(for span: [ZhuyinSyllable]) -> [(String, Double)] {
+    private func lookupPhrases(for span: [ZhuyinSyllable], autoCorrect: Bool) -> [(String, Double)] {
         var scored: [(String, Double)] = []
         var seen: Set<String> = []
 
-        let allHaveTone = span.allSatisfy { $0.hasExplicitTone }
-        let anyHasTone = span.contains { $0.hasExplicitTone }
-
-        // A. Exact tone match
-        if allHaveTone {
-            let exactKey = span.map { $0.dictKey }.joined(separator: " ")
-            if let matches = exactPhrases[exactKey] {
-                for (txt, freq) in matches {
-                    if seen.insert(txt).inserted {
-                        let boost = Double(userFreq[txt] ?? 0) * 4.0
-                        scored.append((txt, log(Double(freq) + 10.0) + 4.5 + boost))
-                    }
+        func addMatches(_ matches: [(String, Int)]?, bonus: Double) {
+            guard let matches = matches else { return }
+            for (txt, freq) in matches {
+                if seen.insert(txt).inserted {
+                    let boost = Double(userFreq[txt] ?? 0) * 4.0
+                    scored.append((txt, log(Double(freq) + 10.0) + bonus + boost))
                 }
             }
         }
 
-        // B. Toneless match (works seamlessly for both mixed-tone and toneless fast typing!)
-        let tonelessKey = span.map { $0.tonelessString }.joined(separator: " ")
-        if let matches = tonelessPhrases[tonelessKey] {
-            for (txt, freq) in matches {
-                if seen.insert(txt).inserted {
-                    let tonePenalty: Double = anyHasTone ? -1.5 : 0.0
-                    let boost = Double(userFreq[txt] ?? 0) * 4.0
-                    scored.append((txt, log(Double(freq) + 10.0) + tonePenalty + boost))
-                }
-            }
+        let allHaveTone = span.allSatisfy { $0.hasExplicitTone }
+        let anyHasTone = span.contains { $0.hasExplicitTone }
+
+        // A. Exact tone match (highest priority!)
+        if allHaveTone {
+            let exactKey = span.map { $0.dictKey }.joined(separator: " ")
+            addMatches(exactPhrases[exactKey], bonus: 5.0)
+        }
+
+        // B. Toneless match (handles both toneless fast typing AND wrong-tone correction like ㄊㄞˇ ㄨㄢ -> 台灣!)
+        let baseTonelessParts = span.map { $0.tonelessString }
+        let tonelessKey = baseTonelessParts.joined(separator: " ")
+        if autoCorrect || !anyHasTone {
+            let tonePenalty: Double = anyHasTone ? -1.4 : 0.5
+            addMatches(tonelessPhrases[tonelessKey], bonus: tonePenalty)
         }
 
         // C. Initials shorthand (e.g. ㄋㄏ -> 你好, ㄅㄎㄑ -> 不客氣, ㄊㄨ -> 台灣)
         if span.allSatisfy({ $0.isInitialOnly || ($0.tonelessString.count == 1 && !$0.hasExplicitTone) }) {
             let iniKey = String(span.compactMap { $0.firstSymbol })
-            if let matches = initialsPhrases[iniKey] {
-                for (txt, freq) in matches {
-                    if seen.insert(txt).inserted {
-                        let boost = Double(userFreq[txt] ?? 0) * 4.0
-                        scored.append((txt, log(Double(freq) + 10.0) - 0.5 + boost))
+            addMatches(initialsPhrases[iniKey], bonus: -0.4)
+        }
+
+        // D. Android Gboard Chinese Typo Correction: Fuzzy Phonetics + 41-Key Spatial Neighbor Substitution!
+        // Substitute 1 syllable at a time with its fuzzy/adjacent variants (ultra-fast: <= 20 hash lookups)
+        if autoCorrect {
+            let hasStrongExact = scored.contains { $0.1 > 13.5 }
+            if !hasStrongExact {
+                for pos in 0..<span.count {
+                    let variants = typoVariants(for: span[pos])
+                    guard !variants.isEmpty else { continue }
+                    var mutableParts = baseTonelessParts
+                    for (variantToneless, penalty) in variants {
+                        mutableParts[pos] = variantToneless
+                        let repairedKey = mutableParts.joined(separator: " ")
+                        if let matches = tonelessPhrases[repairedKey] {
+                            // Reward if exact tone also matches!
+                            var bonus = -penalty - (anyHasTone ? 0.8 : 0.3)
+                            if allHaveTone {
+                                var exactMut = span.map { $0.dictKey }
+                                let t = span[pos].tone
+                                exactMut[pos] = variantToneless + ((t != nil && t != " ") ? String(t!) : "")
+                                if exactPhrases[exactMut.joined(separator: " ")] != nil {
+                                    bonus += 1.6
+                                }
+                            }
+                            addMatches(matches, bonus: bonus)
+                        }
                     }
                 }
             }
@@ -465,28 +605,54 @@ final class ZhuyinEngine {
         return scored
     }
 
-    private func lookupChars(for syl: ZhuyinSyllable) -> [(String, Double)] {
-        var rawChars: [String] = []
+    private func lookupChars(for syl: ZhuyinSyllable, autoCorrect: Bool) -> [(String, Double)] {
+        var scored: [(String, Double)] = []
+        var seen: Set<String> = []
 
-        if syl.hasExplicitTone {
-            rawChars = charTable[syl.dictKey] ?? []
-        } else if syl.isInitialOnly, let ini = syl.initial, let quick = Self.initialQuickChars[ini] {
-            rawChars = quick
-            if let extra = tonelessCharTable[syl.tonelessString] {
-                for ch in extra where !rawChars.contains(ch) {
-                    rawChars.append(ch)
+        func addChars(_ chars: [String], offsetPenalty: Double) {
+            for (idx, ch) in chars.enumerated() {
+                if seen.insert(ch).inserted {
+                    let base = max(0.3, 6.2 - Double(idx) * 0.28) - offsetPenalty
+                    let boost = Double(userFreq[ch] ?? 0) * 2.5
+                    scored.append((ch, base + boost))
                 }
             }
-        } else {
-            rawChars = tonelessCharTable[syl.tonelessString] ?? []
         }
 
-        var scored: [(String, Double)] = []
-        for (idx, ch) in rawChars.enumerated() {
-            let base = max(0.5, 6.2 - Double(idx) * 0.28)
-            let boost = Double(userFreq[ch] ?? 0) * 2.5
-            scored.append((ch, base + boost))
+        if syl.hasExplicitTone {
+            if let exact = charTable[syl.dictKey] {
+                addChars(exact, offsetPenalty: 0.0)
+            }
+            // If exact tone returned nothing (or few), offer wrong-tone repairs
+            if autoCorrect && scored.count < 3, let toneless = tonelessCharTable[syl.tonelessString] {
+                addChars(Array(toneless.prefix(8)), offsetPenalty: 2.2)
+            }
+        } else if syl.isInitialOnly, let ini = syl.initial, let quick = Self.initialQuickChars[ini] {
+            addChars(quick, offsetPenalty: 0.0)
+            if let extra = tonelessCharTable[syl.tonelessString] {
+                addChars(extra, offsetPenalty: 0.6)
+            }
+        } else if let toneless = tonelessCharTable[syl.tonelessString] {
+            addChars(toneless, offsetPenalty: 0.0)
         }
+
+        // Invalid syllable auto-repair (e.g. ㄨㄜˇ -> 我, ㄐㄨˊ -> 覺, ㄋㄨˇ -> 你)
+        if autoCorrect && scored.isEmpty {
+            for (variantToneless, penalty) in typoVariants(for: syl).prefix(4) {
+                if syl.hasExplicitTone {
+                    let t = syl.tone
+                    let exactKey = variantToneless + ((t != nil && t != " ") ? String(t!) : "")
+                    if let exact = charTable[exactKey] {
+                        addChars(Array(exact.prefix(6)), offsetPenalty: penalty)
+                        continue
+                    }
+                }
+                if let fallback = tonelessCharTable[variantToneless] {
+                    addChars(Array(fallback.prefix(5)), offsetPenalty: penalty + 0.8)
+                }
+            }
+        }
+
         scored.sort { $0.1 > $1.1 }
         return scored
     }
@@ -528,7 +694,6 @@ final class ZhuyinEngine {
         var results: [String] = []
         var seen: Set<String> = []
 
-        // Check user learned bigrams (2-char tail, then 1-char tail)
         for suffixLen in [2, 1] where trimmed.count >= suffixLen {
             let key = String(trimmed.suffix(suffixLen))
             if let map = userBigrams[key] {

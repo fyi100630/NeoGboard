@@ -29,6 +29,7 @@ final class KeyboardViewController: UIInputViewController {
     private let settingsPanel = SettingsPanelView()
 
     private var heightConstraint: NSLayoutConstraint?
+    private var toolbarHeightConstraint: NSLayoutConstraint?
 
     // Keyboard state
     private var currentPage: KeyboardPage = .zhuyin
@@ -37,9 +38,10 @@ final class KeyboardViewController: UIInputViewController {
     private var lastShiftTapTime: TimeInterval = 0
     private var lastSpaceTapTime: TimeInterval = 0
 
-    // Zhuyin composing state
+    // Zhuyin & Japanese composing state
     private var currentZhuyinCandidates: [ZhuyinCandidate] = []
     private var currentZhuyinAssociations: [String] = []
+    private var japaneseRomajiBuffer: String = ""
 
     // Android Gboard English Auto-Correct state
     private var currentAutoCorrectResult = AutoCorrectResult(stripItems: [], primaryIndex: nil, autoCommitWord: nil)
@@ -165,6 +167,9 @@ final class KeyboardViewController: UIInputViewController {
         hc.priority = UILayoutPriority(999)
         heightConstraint = hc
 
+        let thc = toolbarView.heightAnchor.constraint(equalToConstant: toolbarHeight)
+        toolbarHeightConstraint = thc
+
         NSLayoutConstraint.activate([
             hc,
 
@@ -181,7 +186,7 @@ final class KeyboardViewController: UIInputViewController {
             toolbarView.topAnchor.constraint(equalTo: view.topAnchor),
             toolbarView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             toolbarView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            toolbarView.heightAnchor.constraint(equalToConstant: toolbarHeight),
+            thc,
 
             gridView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
             gridView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -219,8 +224,13 @@ final class KeyboardViewController: UIInputViewController {
         )
     }
 
+    private func currentToolbarHeight() -> CGFloat {
+        toolbarView.isShowingPhoneticRow ? 58 : toolbarHeight
+    }
+
     private func desiredKeyboardHeight() -> CGFloat {
         let cfg = KeyboardSettings.shared.data
+        let tbH = currentToolbarHeight()
         let rowCount: CGFloat
         let effectiveRowHeight: CGFloat
         if currentPage == .zhuyin {
@@ -235,19 +245,31 @@ final class KeyboardViewController: UIInputViewController {
         }
         let gridH = rowCount * effectiveRowHeight + (cfg.fullBleedMode ? 3.0 : 8.0)
         if activePanel != .keyboard {
-            return max(toolbarHeight + gridH, 304)
+            return max(tbH + gridH, 304)
         }
-        return toolbarHeight + gridH
+        return tbH + gridH
+    }
+
+    private func updateLayoutHeights() {
+        toolbarHeightConstraint?.constant = currentToolbarHeight()
+        heightConstraint?.constant = desiredKeyboardHeight()
     }
 
     @objc private func handleSettingsChanged() {
+        let lang = KeyboardSettings.shared.data.inputLanguage
+        if currentPage == .zhuyin && lang != .zhuyin {
+            currentPage = .letters
+        } else if currentPage == .letters && lang == .zhuyin {
+            currentPage = .zhuyin
+        }
         applySettingsAndTheme()
     }
 
     private func applySettingsAndTheme() {
         let theme = resolvedTheme()
 
-        heightConstraint?.constant = desiredKeyboardHeight()
+        updateLayoutHeights()
+        gradientLayer.frame = view.bounds
 
         if theme.usesPhotoBackground, let photo = KeyboardSettings.shared.loadCustomBackgroundImage() {
             backgroundImageView.image = photo
@@ -256,6 +278,8 @@ final class KeyboardViewController: UIInputViewController {
             backgroundDimView.isHidden = false
             gradientLayer.isHidden = true
             view.backgroundColor = .black
+            view.sendSubviewToBack(backgroundDimView)
+            view.sendSubviewToBack(backgroundImageView)
         } else if let grad = theme.gradientColors {
             backgroundImageView.isHidden = true
             backgroundDimView.isHidden = true
@@ -290,12 +314,24 @@ final class KeyboardViewController: UIInputViewController {
         updateToolbarPanelHighlight()
     }
 
+    private func nextLanguageInCycle() -> InputLanguage {
+        let cfg = KeyboardSettings.shared.data
+        let enabled = cfg.enabledLanguages.isEmpty ? [InputLanguage.zhuyin, .english] : cfg.enabledLanguages
+        if let idx = enabled.firstIndex(of: cfg.inputLanguage) {
+            return enabled[(idx + 1) % enabled.count]
+        }
+        return enabled.first ?? .zhuyin
+    }
+
     private func rebuildGrid() {
         let cfg = KeyboardSettings.shared.data
         let theme = resolvedTheme()
+        let nextLang = nextLanguageInCycle()
+        let badge = (cfg.enabledLanguages.count <= 1) ? cfg.inputLanguage.shortBadge : nextLang.shortBadge
         let rows = KeyboardLayouts.rows(
             page: currentPage,
             language: cfg.inputLanguage,
+            nextLanguageBadge: badge,
             shiftState: shiftState,
             showNumberRow: cfg.showNumberRow,
             needsGlobeKey: needsInputModeSwitchKey,
@@ -377,6 +413,7 @@ final class KeyboardViewController: UIInputViewController {
             if activePanel == .zhuyinDrawer {
                 zhuyinDrawer.reload(candidates: texts, theme: resolvedTheme())
             }
+            updateLayoutHeights()
         } else {
             currentZhuyinCandidates = []
             if activePanel == .zhuyinDrawer {
@@ -389,11 +426,13 @@ final class KeyboardViewController: UIInputViewController {
                 currentZhuyinAssociations = assoc
                 if !assoc.isEmpty {
                     toolbarView.updateZhuyinCandidates(assoc, phoneticText: "", drawerExpanded: false)
+                    updateLayoutHeights()
                     return
                 }
             }
             currentZhuyinAssociations = []
             toolbarView.updateZhuyinCandidates([], phoneticText: "", drawerExpanded: false)
+            updateLayoutHeights()
         }
     }
 
@@ -467,9 +506,34 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func refreshJapaneseUI() {
+        if japaneseRomajiBuffer.isEmpty {
+            toolbarView.updateSuggestions([], primaryIndex: nil)
+            updateLayoutHeights()
+            return
+        }
+        let converted = JapaneseRomajiEngine.shared.convert(japaneseRomajiBuffer)
+        let items = [converted.hiragana, converted.katakana, japaneseRomajiBuffer]
+        toolbarView.updateSuggestions(items, primaryIndex: 0)
+        updateLayoutHeights()
+    }
+
+    private func flushJapaneseIfNeeded() {
+        guard !japaneseRomajiBuffer.isEmpty else { return }
+        let converted = JapaneseRomajiEngine.shared.convert(japaneseRomajiBuffer)
+        textDocumentProxy.insertText(converted.hiragana)
+        japaneseRomajiBuffer = ""
+        refreshJapaneseUI()
+    }
+
     private func refreshCandidatesAndPredictions() {
-        if KeyboardSettings.shared.data.inputLanguage == .zhuyin && (currentPage == .zhuyin || ZhuyinEngine.shared.isComposing) {
+        let lang = KeyboardSettings.shared.data.inputLanguage
+        if lang == .zhuyin && (currentPage == .zhuyin || ZhuyinEngine.shared.isComposing) {
             refreshZhuyinUI()
+            return
+        }
+        if lang == .japanese && currentPage == .letters {
+            refreshJapaneseUI()
             return
         }
 
@@ -595,6 +659,18 @@ extension KeyboardViewController: KeyboardGridDelegate {
                 return
             }
 
+            if KeyboardSettings.shared.data.inputLanguage == .japanese && currentPage == .letters {
+                if ch.count == 1 && (ch.first?.isASCII == true && (ch.first?.isLetter == true || ch == "-")) {
+                    japaneseRomajiBuffer.append(ch.lowercased())
+                    refreshJapaneseUI()
+                    return
+                } else {
+                    flushJapaneseIfNeeded()
+                    textDocumentProxy.insertText(ch)
+                    return
+                }
+            }
+
             let isPunctuation = ".,!?;:".contains(ch)
             if isPunctuation {
                 if lastInsertedViaSmartCommit,
@@ -621,6 +697,10 @@ extension KeyboardViewController: KeyboardGridDelegate {
             refreshCandidatesAndPredictions()
 
         case .space:
+            if !japaneseRomajiBuffer.isEmpty {
+                flushJapaneseIfNeeded()
+                return
+            }
             if ZhuyinEngine.shared.isComposing {
                 switch ZhuyinEngine.shared.handleSpace() {
                 case .markedFirstTone:
@@ -672,6 +752,12 @@ extension KeyboardViewController: KeyboardGridDelegate {
         case .backspace:
             lastInsertedViaSmartCommit = false
 
+            if !japaneseRomajiBuffer.isEmpty {
+                japaneseRomajiBuffer.removeLast()
+                refreshJapaneseUI()
+                return
+            }
+
             // 1. Zhuyin composing backspace deletes phonetic symbols first
             if ZhuyinEngine.shared.handleBackspace() {
                 refreshZhuyinUI()
@@ -719,14 +805,16 @@ extension KeyboardViewController: KeyboardGridDelegate {
 
         case .switchLanguage:
             flushZhuyinComposingIfNeeded()
+            flushJapaneseIfNeeded()
             var cfg = KeyboardSettings.shared.data
-            cfg.inputLanguage = (cfg.inputLanguage == .zhuyin) ? .english : .zhuyin
+            let nextLang = nextLanguageInCycle()
+            cfg.inputLanguage = nextLang
             KeyboardSettings.shared.data = cfg
-            currentPage = (cfg.inputLanguage == .zhuyin) ? .zhuyin : .letters
-            if cfg.inputLanguage == .zhuyin {
+            currentPage = (nextLang == .zhuyin) ? .zhuyin : .letters
+            if nextLang == .zhuyin {
                 ZhuyinEngine.shared.ensureLoaded()
             }
-            heightConstraint?.constant = desiredKeyboardHeight()
+            updateLayoutHeights()
             syncShiftWithContext()
             rebuildGrid()
             refreshCandidatesAndPredictions()
@@ -739,6 +827,10 @@ extension KeyboardViewController: KeyboardGridDelegate {
             }
 
         case .enter:
+            if !japaneseRomajiBuffer.isEmpty {
+                flushJapaneseIfNeeded()
+                return
+            }
             if ZhuyinEngine.shared.isComposing {
                 flushZhuyinComposingIfNeeded()
                 refreshZhuyinUI()
@@ -860,6 +952,12 @@ extension KeyboardViewController: KeyboardGridDelegate {
 extension KeyboardViewController: TopToolbarDelegate {
     func toolbarDidSelectSuggestion(_ suggestion: String, isVerbatim: Bool) {
         triggerHaptic()
+        if !japaneseRomajiBuffer.isEmpty {
+            textDocumentProxy.insertText(suggestion)
+            japaneseRomajiBuffer = ""
+            refreshJapaneseUI()
+            return
+        }
         let current = currentWordBeforeCursor()
         if !current.isEmpty {
             replaceCurrentWord(with: suggestion, appendSpace: true, isVerbatim: isVerbatim)

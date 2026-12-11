@@ -149,13 +149,32 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showPhotoPicker) {
                 PhotoLibraryPicker { img in
-                    pickedImage = img
-                    UIPasteboard.general.image = img
-                    photoCopiedNotice = "已將圖片複製到剪貼簿！請點擊上方測試區呼叫 NeoGboard → 點頂部 ⚙ → 點「從剪貼簿套用底圖」即可套用滿版背景。"
+                    let resized = resizeForClipboard(img, maxWidth: 820)
+                    pickedImage = resized
+                    if let jpeg = resized.jpegData(compressionQuality: 0.76) {
+                        let b64 = "NEOGBOARD_BG:" + jpeg.base64EncodedString()
+                        // Put BOTH compact JPEG + base64 string on clipboard so Keyboard Extension never OOMs!
+                        UIPasteboard.general.setItems([[
+                            "public.jpeg": jpeg,
+                            "public.utf8-plain-text": b64
+                        ]])
+                    } else {
+                        UIPasteboard.general.image = resized
+                    }
+                    photoCopiedNotice = "已將壓縮後的滿版背景圖複製到剪貼簿！點擊上方測試區呼叫 NeoGboard → 點 ⚙ → 點「從剪貼簿套用底圖」即可立刻生效。"
                 }
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func resizeForClipboard(_ image: UIImage, maxWidth: CGFloat) -> UIImage {
+        let scale = min(1.0, maxWidth / max(image.size.width, 1))
+        let targetSize = CGSize(width: max(1, image.size.width * scale), height: max(1, image.size.height * scale))
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
     }
 
     private func refreshKeyboardStatus() {

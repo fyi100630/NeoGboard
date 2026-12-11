@@ -80,6 +80,7 @@ enum KeyboardLayouts {
     static func rows(
         page: KeyboardPage,
         language: InputLanguage,
+        nextLanguageBadge: String,
         shiftState: ShiftState,
         showNumberRow: Bool,
         needsGlobeKey: Bool,
@@ -122,7 +123,7 @@ enum KeyboardLayouts {
             row4Keys.append(KeySpec(label: "", systemImage: "delete.left", action: .backspace, style: .special, widthWeight: 1.25))
             result.append(row4Keys)
 
-            result.append(bottomRow(currentPage: .zhuyin, language: language, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
+            result.append(bottomRow(currentPage: .zhuyin, language: language, nextLanguageBadge: nextLanguageBadge, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
 
         case .letters:
             if showNumberRow {
@@ -194,7 +195,7 @@ enum KeyboardLayouts {
             )
             result.append(row3Keys)
 
-            result.append(bottomRow(currentPage: .letters, language: language, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
+            result.append(bottomRow(currentPage: .letters, language: language, nextLanguageBadge: nextLanguageBadge, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
 
         case .numbers:
             let r1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
@@ -212,7 +213,7 @@ enum KeyboardLayouts {
             row3.append(contentsOf: r3.map { KeySpec(label: $0, action: .character($0), widthWeight: language == .zhuyin ? 1.18 : 1.4) })
             row3.append(KeySpec(label: "", systemImage: "delete.left", action: .backspace, style: .special, widthWeight: 1.45))
             result.append(row3)
-            result.append(bottomRow(currentPage: .numbers, language: language, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
+            result.append(bottomRow(currentPage: .numbers, language: language, nextLanguageBadge: nextLanguageBadge, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
 
         case .symbols:
             let r1 = ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="]
@@ -226,7 +227,7 @@ enum KeyboardLayouts {
             row3.append(contentsOf: r3.map { KeySpec(label: $0, action: .character($0), widthWeight: 1.4) })
             row3.append(KeySpec(label: "", systemImage: "delete.left", action: .backspace, style: .special, widthWeight: 1.45))
             result.append(row3)
-            result.append(bottomRow(currentPage: .symbols, language: language, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
+            result.append(bottomRow(currentPage: .symbols, language: language, nextLanguageBadge: nextLanguageBadge, needsGlobeKey: needsGlobeKey, returnTitle: returnTitle))
         }
 
         return result
@@ -235,6 +236,7 @@ enum KeyboardLayouts {
     private static func bottomRow(
         currentPage: KeyboardPage,
         language: InputLanguage,
+        nextLanguageBadge: String,
         needsGlobeKey: Bool,
         returnTitle: String
     ) -> [KeySpec] {
@@ -244,7 +246,7 @@ enum KeyboardLayouts {
         if currentPage == .zhuyin || currentPage == .letters {
             row.append(KeySpec(label: "?123", action: .switchPage(.numbers), style: .special, widthWeight: 1.35))
         } else {
-            row.append(KeySpec(label: language == .zhuyin ? "注音" : "ABC", action: .switchPage(primaryPage), style: .special, widthWeight: 1.35))
+            row.append(KeySpec(label: language == .zhuyin ? "注音" : (language == .japanese ? "あいう" : "ABC"), action: .switchPage(primaryPage), style: .special, widthWeight: 1.35))
         }
 
         if needsGlobeKey {
@@ -253,9 +255,9 @@ enum KeyboardLayouts {
             row.append(KeySpec(label: "", systemImage: "face.smiling", action: .emoji, style: .special, widthWeight: 0.95))
         }
 
-        // Dedicated 中/En quick toggle key (Android Gboard style!)
+        // Dedicated language switch key (cycles through all enabled languages!)
         row.append(KeySpec(
-            label: language == .zhuyin ? "En" : "注",
+            label: nextLanguageBadge,
             action: .switchLanguage,
             style: .special,
             widthWeight: 0.95
@@ -265,9 +267,13 @@ enum KeyboardLayouts {
             row.append(KeySpec(label: "，", action: .character("，"), style: .regular, widthWeight: 0.85, alternatives: ["、", "；", "：", "（", "）"]))
             row.append(KeySpec(label: "一聲 / 空白", action: .space, style: .space, widthWeight: 3.35))
             row.append(KeySpec(label: "。", action: .character("。"), style: .regular, widthWeight: 0.85, alternatives: ["？", "！", "，", "…", "～", "「", "」"]))
+        } else if language == .japanese {
+            row.append(KeySpec(label: "、", action: .character("、"), style: .regular, widthWeight: 0.85, alternatives: ["，", "・", "「", "」"]))
+            row.append(KeySpec(label: "日本語", action: .space, style: .space, widthWeight: 3.35))
+            row.append(KeySpec(label: "。", action: .character("。"), style: .regular, widthWeight: 0.85, alternatives: ["？", "！", "ー", "…", "～"]))
         } else {
             row.append(KeySpec(label: ",", action: .character(","), style: .regular, widthWeight: 0.85, alternatives: ["，", ";", ":"]))
-            row.append(KeySpec(label: "NeoGboard", action: .space, style: .space, widthWeight: 3.35))
+            row.append(KeySpec(label: "English", action: .space, style: .space, widthWeight: 3.35))
             row.append(KeySpec(label: ".", action: .character("."), style: .regular, widthWeight: 0.85, alternatives: ["。", "?", "!", ",", "/", "@", "#"]))
         }
 
